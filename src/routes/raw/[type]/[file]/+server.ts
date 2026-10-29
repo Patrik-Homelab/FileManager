@@ -8,7 +8,13 @@ import sharp from 'sharp';
 import { Readable } from 'stream';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ params, url }) => {
+export const OPTIONS: RequestHandler = async () => {
+    return new Response(null, {
+        status: 204
+    });
+};
+
+export const GET: RequestHandler = async ({ params, url, request }) => {
     const { type, file } = params;
     const uploadsDir = path.resolve('uploads');
 
@@ -67,7 +73,8 @@ export const GET: RequestHandler = async ({ params, url }) => {
                 return new Response(Readable.toWeb(stream) as any, {
                     headers: {
                         'Content-Type': `image/${f}`,
-                        'Content-Length': stats.size.toString()
+                        'Content-Length': stats.size.toString(),
+                        'Accept-Ranges': 'bytes'
                     }
                 });
             }
@@ -92,14 +99,14 @@ export const GET: RequestHandler = async ({ params, url }) => {
             return new Response(buffer as any, {
                 headers: {
                     'Content-Type': `image/${f}`,
-                    'Content-Length': buffer.length.toString()
+                    'Content-Length': buffer.length.toString(),
+                    'Accept-Ranges': 'bytes'
                 }
             });
         }
     }
 
     const stats = await stat(originalFilePath);
-    const stream = createReadStream(originalFilePath);
 
     let contentType = 'application/octet-stream';
     const lowerExt = ext.toLowerCase();
@@ -107,13 +114,22 @@ export const GET: RequestHandler = async ({ params, url }) => {
     else if (lowerExt === '.jpg' || lowerExt === '.jpeg') contentType = 'image/jpeg';
     else if (lowerExt === '.gif') contentType = 'image/gif';
     else if (lowerExt === '.webp') contentType = 'image/webp';
+    else if (lowerExt === '.svg') contentType = 'image/svg+xml';
+    else if (lowerExt === '.avif') contentType = 'image/avif';
     else if (lowerExt === '.mp4') contentType = 'video/mp4';
     else if (lowerExt === '.webm') contentType = 'video/webm';
+    else if (lowerExt === '.mov') contentType = 'video/quicktime';
+    else if (lowerExt === '.mkv') contentType = 'video/x-matroska';
+    else if (lowerExt === '.mp3') contentType = 'audio/mpeg';
+    else if (lowerExt === '.ogg') contentType = 'audio/ogg';
+    else if (lowerExt === '.wav') contentType = 'audio/wav';
+    else if (lowerExt === '.m4a') contentType = 'audio/mp4';
+    else if (lowerExt === '.flac') contentType = 'audio/flac';
     else if (lowerExt === '.pdf') contentType = 'application/pdf';
 
     const headers: Record<string, string> = {
         'Content-Type': contentType,
-        'Content-Length': stats.size.toString()
+        'Accept-Ranges': 'bytes'
     };
 
     if (type === 'file') {
@@ -129,6 +145,40 @@ export const GET: RequestHandler = async ({ params, url }) => {
         headers['Content-Disposition'] =
             `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`;
     }
+
+    // Handle HTTP Range requests for video/audio streaming and partial downloads
+    const rangeHeader = request.headers.get('range');
+    if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        if (match) {
+            const start = parseInt(match[1], 10);
+            const end = match[2] ? parseInt(match[2], 10) : stats.size - 1;
+
+            if (start >= stats.size || end >= stats.size || start > end) {
+                return new Response(null, {
+                    status: 416,
+                    headers: {
+                        ...headers,
+                        'Content-Range': `bytes */${stats.size}`
+                    }
+                });
+            }
+
+            const chunkSize = end - start + 1;
+            const stream = createReadStream(originalFilePath, { start, end });
+            headers['Content-Range'] = `bytes ${start}-${end}/${stats.size}`;
+            headers['Content-Length'] = chunkSize.toString();
+
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            return new Response(Readable.toWeb(stream) as any, {
+                status: 206,
+                headers
+            });
+        }
+    }
+
+    headers['Content-Length'] = stats.size.toString();
+    const stream = createReadStream(originalFilePath);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return new Response(Readable.toWeb(stream) as any, {
